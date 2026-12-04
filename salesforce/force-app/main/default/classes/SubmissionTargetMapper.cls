@@ -30,7 +30,7 @@ public inherited sharing class SubmissionTargetMapper {
         'contentdocumentlink'
     };
 
-    private class MappingRefused extends Exception {
+    private class MappingRefusedException extends Exception {
     }
 
     private class FieldRule {
@@ -223,7 +223,7 @@ public inherited sharing class SubmissionTargetMapper {
                         questionsById
                     )
                 );
-            } catch (MappingRefused error) {
+            } catch (MappingRefusedException error) {
                 rulesByVersion.put(versionId, null);
             }
         }
@@ -249,7 +249,7 @@ public inherited sharing class SubmissionTargetMapper {
                     plans.add(planned);
                     targets += planned.targets.size();
                 }
-            } catch (MappingRefused error) {
+            } catch (MappingRefusedException error) {
                 refused.put(submission.Id, 'MAPPING_VALUE');
             }
         }
@@ -325,7 +325,7 @@ public inherited sharing class SubmissionTargetMapper {
                 !objectInfo.isCreateable() ||
                 !objectInfo.isQueryable() ||
                 INTERNAL_TYPES.contains(lowered) ||
-                (!prefix.isEmpty() && lowered.startsWith(prefix))
+                (!String.isEmpty(prefix) && lowered.startsWith(prefix))
             )
                 refuse();
             Map<String, Schema.SObjectField> targetFields = objectInfo.fields.getMap();
@@ -825,6 +825,6 @@ public inherited sharing class SubmissionTargetMapper {
     }
 
     private static void refuse() {
-        throw new MappingRefused('SUBMISSION_MAPPING_REFUSED');
+        throw new MappingRefusedException('SUBMISSION_MAPPING_REFUSED');
     }
 }
