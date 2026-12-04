@@ -59,7 +59,7 @@ function request(
 }
 
 const response = (outcomes: unknown): Response =>
-  new Response(JSON.stringify({ schemaVersion: 1, outcomes }), {
+  new Response(JSON.stringify({ schemaVersion: 2, outcomes }), {
     status: 200,
     headers: { 'content-type': 'application/json' },
   });
@@ -101,7 +101,7 @@ void test('sends one namespace-aware batch and maps only mapped to committed', a
     schemaVersion: number;
     submissions: { rawXmlBase64: string }[];
   };
-  assert.equal(body.schemaVersion, 1);
+  assert.equal(body.schemaVersion, 2);
   assert.equal(body.submissions.length, 2);
   assert.equal(
     body.submissions[0]!.rawXmlBase64,
@@ -112,7 +112,7 @@ void test('sends one namespace-aware batch and maps only mapped to committed', a
   await createSalesforceSubmissionDelivery(async (input) => {
     emptyPath = requestUrl(input);
     return response([
-      { relayId: rows[0]!.relayId, status: 'retry', code: 'RETRY' },
+      { relayId: rows[0]!.relayId, status: 'retry', code: 'MAPPING_RETRY' },
     ]);
   })(request([rows[0]!], ''));
   assert.equal(
@@ -158,6 +158,7 @@ void test('refuses malformed response shapes and unknown closed values', async (
     [],
     [{ relayId: row.relayId, status: 'unknown', code: 'MAPPED' }],
     [{ relayId: row.relayId, status: 'mapped', code: 'bad' }],
+    [{ relayId: row.relayId, status: 'mapped', code: 'RECEIVED' }],
     [
       {
         relayId: row.relayId,
@@ -173,6 +174,25 @@ void test('refuses malformed response shapes and unknown closed values', async (
       ),
       SalesforceSubmissionTransportError,
     );
+  await assert.rejects(
+    createSalesforceSubmissionDelivery(
+      async () =>
+        new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            outcomes: [
+              {
+                relayId: row.relayId,
+                status: 'mapped',
+                code: 'ALREADY_MAPPED',
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    )(request([row])),
+    SalesforceSubmissionTransportError,
+  );
 });
 
 void test('fails closed on transport, media type and cancellation errors', async () => {

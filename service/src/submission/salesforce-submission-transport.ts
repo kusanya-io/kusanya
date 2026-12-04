@@ -12,6 +12,22 @@ const maximumResponseBytes = 262_144;
 const tokenPattern = /^[\x21-\x7e]+$/;
 const relayIdPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const outcomeCodes: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['mapped', new Set(['MAPPED', 'ALREADY_MAPPED'])],
+  ['received', new Set(['RECEIVED', 'ALREADY_RECEIVED'])],
+  ['retry', new Set(['PARSE_FAILED', 'RECEIPT_FAILED', 'MAPPING_RETRY'])],
+  [
+    'dead',
+    new Set([
+      'INSTANCE_CONFLICT',
+      'SUBMISSION_FAILED',
+      'MAPPING_STATE_INVALID',
+      'MAPPING_DEFINITION',
+      'MAPPING_VALUE',
+      'MAPPING_DML',
+    ]),
+  ],
+]);
 
 type FetchImplementation = (
   input: string | URL | Request,
@@ -123,7 +139,7 @@ function decodeOutcomes(
   const outcomes = envelope.outcomes;
   if (
     Object.keys(envelope).sort().join(',') !== 'outcomes,schemaVersion' ||
-    envelope.schemaVersion !== 1 ||
+    envelope.schemaVersion !== 2 ||
     !Array.isArray(outcomes) ||
     types.isProxy(outcomes) ||
     Object.getPrototypeOf(outcomes) !== Array.prototype ||
@@ -142,9 +158,8 @@ function decodeOutcomes(
       !expected.has(outcome.relayId) ||
       found.has(outcome.relayId) ||
       typeof outcome.code !== 'string' ||
-      !/^[A-Z][A-Z0-9_]{0,63}$/.test(outcome.code) ||
       typeof outcome.status !== 'string' ||
-      !['mapped', 'received', 'retry', 'dead'].includes(outcome.status)
+      !outcomeCodes.get(outcome.status)?.has(outcome.code)
     )
       fail();
     const relayId = outcome.relayId as string;
@@ -172,7 +187,7 @@ function requestItems(request: SubmissionDeliveryRequest): {
 } {
   const items: Record<string, unknown>[] = [];
   const selected: string[] = [];
-  let body = JSON.stringify({ schemaVersion: 1, submissions: items });
+  let body = JSON.stringify({ schemaVersion: 2, submissions: items });
   let index = 0;
   for (; index < request.submissions.length; index++) {
     const submission = request.submissions[index]!;
@@ -185,7 +200,7 @@ function requestItems(request: SubmissionDeliveryRequest): {
       rawXmlBase64: Buffer.from(submission.rawXml).toString('base64'),
     };
     const candidate = JSON.stringify({
-      schemaVersion: 1,
+      schemaVersion: 2,
       submissions: [...items, item],
     });
     if (Buffer.byteLength(candidate, 'utf8') > maximumRequestBytes) break;

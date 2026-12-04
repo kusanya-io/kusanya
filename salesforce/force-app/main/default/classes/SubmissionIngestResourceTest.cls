@@ -127,7 +127,7 @@ private class SubmissionIngestResourceTest {
                 String invalid : new List<String>{
                     '{}',
                     '[]',
-                    valid.replace('"schemaVersion":1', '"schemaVersion":2'),
+                    valid.replace('"schemaVersion":1', '"schemaVersion":3'),
                     valid.replace(
                         '"schemaVersion":1',
                         '"schemaVersion":1,"schemaVersion":1'
@@ -237,7 +237,180 @@ private class SubmissionIngestResourceTest {
         }
     }
 
-    private static Form_Version__c publishedVersion() {
+    @IsTest
+    static void mapsRepeatChildrenAndReplaysWithoutWritingTargetsAgain() {
+        User integration;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            integration = createUser('mapok');
+            assignPermission(integration.Id, 'Kusanya_Integration');
+        }
+        System.runAs(integration) {
+            Form_Version__c version = mappedVersion(true);
+            String instanceId = 'uuid:123e4567-e89b-12d3-a456-426614174007';
+            String relayId = '20000000-0000-4000-8000-000000000007';
+            Blob xml = Blob.valueOf(
+                '<data><person><last>One</last></person><person><last>Two</last></person></data>'
+            );
+            String body = requestBody(
+                    relayId,
+                    String.valueOf(version.Id),
+                    instanceId,
+                    xml,
+                    null
+                )
+                .replace('"schemaVersion":1', '"schemaVersion":2');
+            assertOutcome(
+                invoke('POST', 'application/json', body),
+                relayId,
+                'received',
+                'RECEIVED'
+            );
+            Assert.areEqual(0, [SELECT COUNT() FROM Account]);
+            assertOutcome(
+                invoke('POST', 'application/json', body),
+                relayId,
+                'mapped',
+                'MAPPED'
+            );
+            Submission__c submission = [
+                SELECT Status__c, Mapped_Record_Id__c
+                FROM Submission__c
+            ];
+            Assert.areEqual('Mapped', submission.Status__c);
+            Account parent = [SELECT Id, Name FROM Account];
+            Assert.areEqual(
+                String.valueOf(parent.Id),
+                submission.Mapped_Record_Id__c
+            );
+            Assert.areEqual('Synthetic mapping target', parent.Name);
+            List<Contact> children = [
+                SELECT AccountId, LastName
+                FROM Contact
+                ORDER BY LastName
+            ];
+            Assert.areEqual(2, children.size());
+            Assert.areEqual('One', children[0].LastName);
+            Assert.areEqual('Two', children[1].LastName);
+            Assert.areEqual(parent.Id, children[0].AccountId);
+            Assert.areEqual(parent.Id, children[1].AccountId);
+            Integer beforeReplay = Limits.getDmlStatements();
+            assertOutcome(
+                invoke('POST', 'application/json', body),
+                relayId,
+                'mapped',
+                'ALREADY_MAPPED'
+            );
+            Assert.areEqual(beforeReplay, Limits.getDmlStatements());
+        }
+    }
+
+    @IsTest
+    static void childWriteRefusalRollsBackParentAndKeepsRawEvidence() {
+        User integration;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            integration = createUser('mapbad');
+            assignPermission(integration.Id, 'Kusanya_Integration');
+        }
+        System.runAs(integration) {
+            Form_Version__c version = mappedVersion(false);
+            String relayId = '20000000-0000-4000-8000-000000000008';
+            String body = requestBody(
+                    relayId,
+                    String.valueOf(version.Id),
+                    'uuid:123e4567-e89b-12d3-a456-426614174008',
+                    Blob.valueOf(
+                        '<data><person><last>One</last></person></data>'
+                    ),
+                    null
+                )
+                .replace('"schemaVersion":1', '"schemaVersion":2');
+            assertOutcome(
+                invoke('POST', 'application/json', body),
+                relayId,
+                'received',
+                'RECEIVED'
+            );
+            assertOutcome(
+                invoke('POST', 'application/json', body),
+                relayId,
+                'dead',
+                'MAPPING_DML'
+            );
+            Assert.areEqual(0, [SELECT COUNT() FROM Account]);
+            Assert.areEqual(0, [SELECT COUNT() FROM Contact]);
+            Submission__c failed = [
+                SELECT
+                    Status__c,
+                    Mapped_Record_Id__c,
+                    Failed_Stage__c,
+                    Raw_XML_Version__c
+                FROM Submission__c
+            ];
+            Assert.areEqual('Failed', failed.Status__c);
+            Assert.areEqual('mapping', failed.Failed_Stage__c);
+            Assert.isNull(failed.Mapped_Record_Id__c);
+            Assert.isNotNull(failed.Raw_XML_Version__c);
+            Assert.areEqual(2, [SELECT COUNT() FROM Answer__c]);
+        }
+    }
+
+    private static Form_Version__c mappedVersion(Boolean supplyLastName) {
+        Form_Version__c version = draftVersion();
+        Question__c repeat = new Question__c(
+            Name = 'person',
+            Form_Version__c = version.Id,
+            Type__c = 'repeat',
+            Repeat_Mode__c = 'open',
+            Order__c = 1,
+            Label__c = 'Person'
+        );
+        insert repeat;
+        Question__c lastName = new Question__c(
+            Name = 'last',
+            Form_Version__c = version.Id,
+            Type__c = 'text',
+            Parent__c = repeat.Id,
+            Order__c = 1,
+            Label__c = 'Last name'
+        );
+        insert lastName;
+        Mapping__c main = new Mapping__c(
+            Name = 'Parent',
+            Form_Version__c = version.Id,
+            Kind__c = 'main',
+            Target_Object__c = 'Account',
+            Order__c = 1
+        );
+        insert main;
+        Mapping__c child = new Mapping__c(
+            Name = 'Child',
+            Form_Version__c = version.Id,
+            Kind__c = 'repeat',
+            Target_Object__c = 'Contact',
+            Order__c = 2,
+            Repeat_Question__c = repeat.Id,
+            Parent_Mapping__c = main.Id,
+            Parent_Lookup_Field__c = 'AccountId'
+        );
+        insert child;
+        insert new Field_Mapping__c(
+            Mapping__c = main.Id,
+            Target_Field__c = 'Name',
+            Source_Kind__c = 'constant',
+            Constant_Value__c = 'Synthetic mapping target'
+        );
+        if (supplyLastName) {
+            insert new Field_Mapping__c(
+                Mapping__c = child.Id,
+                Target_Field__c = 'LastName',
+                Source_Kind__c = 'question',
+                Question__c = lastName.Id
+            );
+        }
+        return publish(version);
+    }
+
+    private static Form_Version__c draftVersion() {
         Form__c form = new Form__c(Name = 'Submission receipt');
         insert form;
         Form_Version__c version = new Form_Version__c(
@@ -245,6 +418,14 @@ private class SubmissionIngestResourceTest {
             Version_Number__c = 1
         );
         insert version;
+        return version;
+    }
+
+    private static Form_Version__c publishedVersion() {
+        return publish(draftVersion());
+    }
+
+    private static Form_Version__c publish(Form_Version__c version) {
         ContentVersion xml = createFile('receipt.xml', '<data/>');
         ContentVersion xlsx = createFile('receipt.xlsx', 'workbook');
         PublicationLifecycle.commitPublication(

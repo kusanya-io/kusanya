@@ -80,6 +80,28 @@ void test('main runtime refuses every absent guard setting without leaking value
   }
 });
 
+void test('submission dispatch starts only with the exact explicit enablement value', () => {
+  assert.equal(
+    readPublicationSurfaceRuntimeConfig(valid).submissionDispatch,
+    undefined,
+  );
+  const enabled = readPublicationSurfaceRuntimeConfig({
+    ...valid,
+    SUBMISSION_DISPATCH_ENABLED: 'true',
+  }).submissionDispatch;
+  assert.ok(Object.isFrozen(enabled));
+  assert.equal(enabled?.batchLimit, 200);
+  assert.equal(enabled?.clientId, valid.SALESFORCE_OAUTH_CLIENT_ID);
+  assert.throws(
+    () =>
+      readPublicationSurfaceRuntimeConfig({
+        ...valid,
+        SUBMISSION_DISPATCH_ENABLED: '1',
+      }),
+    /SUBMISSION_DISPATCH_ENABLED/,
+  );
+});
+
 void test('mounted runtime refuses malformed secrets, origins, paths and bounds', () => {
   for (const [name, value] of [
     ['ADMIN_EXTERNAL_ORIGIN', 'http://secret.example'],

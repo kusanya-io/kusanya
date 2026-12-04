@@ -143,6 +143,13 @@ void test(
       rawXml: bytes(xml('yes')),
     });
     assert.notEqual(other.relayId, first.relayId);
+    const orderedTenants = [tenantId, otherTenantId].sort();
+    assert.deepEqual(await store.dueTenants(null, 1, 90_000), [
+      orderedTenants[0],
+    ]);
+    assert.deepEqual(await store.dueTenants(orderedTenants[0]!, 1, 90_000), [
+      orderedTenants[1],
+    ]);
 
     await pool.query(
       `UPDATE tenant_administrator_tenants
@@ -151,6 +158,7 @@ void test(
       [tenantId],
     );
     assert.deepEqual(await store.claimBatch(tenantId, 200, new Date()), []);
+    assert.deepEqual(await store.dueTenants(null, 4, 90_000), [otherTenantId]);
     await pool.query(
       `UPDATE tenant_administrator_tenants
        SET salesforce_connection_state = 'connected'
@@ -209,6 +217,7 @@ void test(
     const leasedClaim = (await store.claimBatch(tenantId, 1, new Date()))[0]!;
     assert.equal(leasedClaim.relayId, leased.relayId);
     await new Promise((resolve) => setTimeout(resolve, 1_100));
+    assert.deepEqual(await store.dueTenants(null, 4, 1_001), [tenantId]);
     assert.deepEqual(await store.recoverStale(tenantId, 1_001, 10), [
       leased.relayId,
     ]);
@@ -280,6 +289,35 @@ void test(
       healthy.relayId,
       afterExhaustion[0]!.attempt,
     );
+
+    const largeRows = [];
+    for (const suffix of ['096', '097']) {
+      largeRows.push(
+        await store.enqueue({
+          tenantId,
+          salesforceOrgId: orgId,
+          formVersionId,
+          channel: 'phone',
+          rawXml: bytes(
+            xml(
+              'x'.repeat(575_000),
+              `uuid:123e4567-e89b-12d3-a456-426614174${suffix}`,
+            ),
+          ),
+        }),
+      );
+    }
+    const firstLarge = await store.claimBatch(tenantId, 200, new Date());
+    const secondLarge = await store.claimBatch(tenantId, 200, new Date());
+    assert.equal(firstLarge.length, 1);
+    assert.equal(secondLarge.length, 1);
+    assert.deepEqual(
+      [firstLarge[0]!.relayId, secondLarge[0]!.relayId].sort(),
+      largeRows.map((row) => row.relayId).sort(),
+    );
+    assert.equal(secondLarge[0]!.attempt, 1);
+    for (const row of [...firstLarge, ...secondLarge])
+      await store.markCommitted(tenantId, row.relayId, row.attempt);
 
     await assert.rejects(
       pool.query(

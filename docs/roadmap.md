@@ -93,6 +93,12 @@ remain absent. The mapper and scheduler must land together so an accepted receip
 cannot be retried to the terminal attempt ceiling. No C10 acceptance test or Phase
 2 gate is claimed.
 
+ADR 0078 combines main and repeat target mapping with opt-in scheduler composition.
+Receipt and target writes run in separate transactions through envelope version 2.
+The service acknowledges only a mapped result. Media, reference and external-ID
+resolution, Task and Collector identity, OpenRosa, and operator remapping still
+need their corresponding units and acceptance evidence.
+
 The first unit contains Folder/Form/Form Version and external namespace resolution.
 The current unit adds Question trees, choices and stored skip rules, separate
 Hint/Author Notes, the Current Version INSERT regression and external `__r`

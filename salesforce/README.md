@@ -96,9 +96,11 @@ ADR 0076 extends that same receipt savepoint with bounded XML normalization. It
 creates parent-linked Answers, retains unknown nodes with a warning, applies the
 submitted-count repeat rule and writes typed numeric/date/datetime/single-choice
 projections before setting Submission Parsed At. One malformed item retains its
-raw Submission and File with a retry outcome while valid siblings commit. It still
-does not execute Mapping records, resolve Tasks or Collectors, ingest media or mount
-the scheduler; target mapping and scheduler activation must land together.
+raw Submission and File with a retry outcome while valid siblings commit.
+Envelope version 2 adds mapping on replay of an already normalized submission.
+The mapper uses the published configuration and retained Answers, writes main and
+repeat records in user mode, and commits the mapped marker with the target writes.
+Deploy that Apex version before opting in to the adjacent service scheduler.
 
 ## Iterative development only
 
