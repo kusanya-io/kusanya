@@ -1,8 +1,7 @@
 /**
  * Responsibility: persist a bounded batch of byte-attested raw submissions and
  * their private Salesforce Files and normalized Answer graphs idempotently. This
- * receipt boundary performs no target mapping, Task resolution, media ingestion
- * or remapping.
+ * mapping-enabled replay executes a separate transaction against retained Answers.
  */
 public with sharing class SubmissionIngestService {
     private static final Integer MAX_BATCH_SIZE = 200;
@@ -39,7 +38,10 @@ public with sharing class SubmissionIngestService {
     public class RefusedException extends Exception {
     }
 
-    public static List<Outcome> ingest(List<Input> inputs) {
+    public static List<Outcome> ingest(
+        List<Input> inputs,
+        Boolean mappingEnabled
+    ) {
         if (
             inputs == null ||
             inputs.isEmpty() ||
@@ -129,7 +131,8 @@ public with sharing class SubmissionIngestService {
                 XML_Hash__c,
                 Status__c,
                 Raw_XML_Version__c,
-                Parsed_At__c
+                Parsed_At__c,
+                Mapped_Record_Id__c
             FROM Submission__c
             WHERE Instance_Id__c IN :instanceIds
             WITH USER_MODE
@@ -139,6 +142,8 @@ public with sharing class SubmissionIngestService {
 
         List<Input> fresh = new List<Input>();
         List<Input> existingToParse = new List<Input>();
+        Map<Id, Input> mappingCandidates = new Map<Id, Input>();
+        Map<Id, Submission__c> mappingEvidence = new Map<Id, Submission__c>();
         Map<String, Submission__c> parseExistingByInstance = new Map<String, Submission__c>();
         for (Input input : inputs) {
             Submission__c existing = existingByInstance.get(input.instanceId);
@@ -161,7 +166,14 @@ public with sharing class SubmissionIngestService {
             ) {
                 outcomes.put(
                     input.relayId,
-                    new Outcome(input.relayId, 'mapped', 'ALREADY_MAPPED')
+                    mappingEnabled &&
+                        String.isBlank(existing.Mapped_Record_Id__c)
+                        ? new Outcome(
+                              input.relayId,
+                              'dead',
+                              'MAPPING_STATE_INVALID'
+                          )
+                        : new Outcome(input.relayId, 'mapped', 'ALREADY_MAPPED')
                 );
             } else if (existing.Status__c == 'Received') {
                 outcomes.put(
@@ -171,6 +183,9 @@ public with sharing class SubmissionIngestService {
                 if (existing.Parsed_At__c == null) {
                     existingToParse.add(input);
                     parseExistingByInstance.put(input.instanceId, existing);
+                } else if (mappingEnabled) {
+                    mappingCandidates.put(existing.Id, input);
+                    mappingEvidence.put(existing.Id, existing);
                 }
             } else {
                 outcomes.put(
@@ -298,8 +313,17 @@ public with sharing class SubmissionIngestService {
                         input.relayId,
                         new Outcome(input.relayId, 'retry', 'PARSE_FAILED')
                     );
+            } finally {
+                Database.releaseSavepoint(receipt);
             }
         }
+
+        if (
+            fresh.isEmpty() &&
+            existingToParse.isEmpty() &&
+            !mappingCandidates.isEmpty()
+        )
+            mapRetainedAnswers(mappingCandidates, mappingEvidence, outcomes);
 
         List<Outcome> ordered = new List<Outcome>();
         for (Input input : inputs) {
@@ -310,5 +334,33 @@ public with sharing class SubmissionIngestService {
 
     private static void refuse() {
         throw new RefusedException('SUBMISSION_INGEST_REFUSED');
+    }
+
+    private static void mapRetainedAnswers(
+        Map<Id, Input> candidates,
+        Map<Id, Submission__c> evidence,
+        Map<String, Outcome> outcomes
+    ) {
+        Savepoint mapping = Database.setSavepoint();
+        Map<Id, String> results = new Map<Id, String>();
+        try {
+            results = SubmissionTargetMapper.execute(evidence);
+        } catch (Exception error) {
+            Database.rollback(mapping);
+        } finally {
+            Database.releaseSavepoint(mapping);
+        }
+        for (Id submissionId : candidates.keySet()) {
+            String relayId = candidates.get(submissionId).relayId;
+            String failure = results.get(submissionId);
+            outcomes.put(
+                relayId,
+                !results.containsKey(submissionId)
+                    ? new Outcome(relayId, 'retry', 'MAPPING_RETRY')
+                    : failure == null
+                          ? new Outcome(relayId, 'mapped', 'MAPPED')
+                          : new Outcome(relayId, 'dead', failure)
+            );
+        }
     }
 }

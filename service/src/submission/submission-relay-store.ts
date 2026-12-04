@@ -216,6 +216,55 @@ function bytes(value: unknown): Uint8Array {
 }
 
 export class SubmissionRelayStore {
+  /** Discover due tenants without reading credentials or submission bodies. */
+  async dueTenants(
+    after: string | null,
+    limitValue: number,
+    leaseTimeoutValue: number,
+  ): Promise<readonly string[]> {
+    const cursor = after === null ? null : checkedTenantId(after);
+    const limit = checkedLimit(limitValue);
+    const leaseTimeout = checkedLeaseTimeout(leaseTimeoutValue);
+    try {
+      const result = await this.database.query<{ tenant_id: unknown }>(
+        `SELECT tenant.tenant_id
+         FROM tenant_administrator_tenants AS tenant
+         WHERE ($1::uuid IS NULL OR tenant.tenant_id > $1::uuid)
+           AND EXISTS (
+             SELECT 1 FROM tenant_submission_relays AS relay
+             WHERE relay.tenant_id = tenant.tenant_id AND (
+               (relay.state = 'dispatching'
+                AND relay.updated_at <= clock_timestamp() - $3::int * interval '1 millisecond')
+               OR (relay.state = 'queued' AND (
+                 relay.attempts >= 100 OR (
+                   (relay.next_attempt_at IS NULL OR relay.next_attempt_at <= clock_timestamp())
+                   AND tenant.salesforce_connection_state = 'connected'
+                   AND relay.salesforce_org_id = tenant.expected_salesforce_org_id
+                   AND EXISTS (
+                     SELECT 1 FROM tenant_connections AS connection
+                     WHERE connection.tenant_id = tenant.tenant_id
+                       AND connection.salesforce_org_id = tenant.expected_salesforce_org_id
+                       AND connection.authorization_origin = tenant.authorization_origin
+                       AND connection.namespace_prefix = tenant.namespace_prefix
+                   )
+                 ))
+               )
+             )
+           )
+         ORDER BY tenant.tenant_id
+         LIMIT $2`,
+        [cursor, limit, leaseTimeout],
+      );
+      if (result.rowCount !== result.rows.length || result.rows.length > limit)
+        fail('SUBMISSION_RELAY_STORAGE');
+      return Object.freeze(
+        result.rows.map((row) => checkedTenantId(row.tenant_id)),
+      );
+    } catch (error) {
+      fail(storageCode(error));
+    }
+  }
+
   constructor(private readonly database: QueryExecutor) {}
 
   async enqueue(
@@ -337,7 +386,8 @@ export class SubmissionRelayStore {
            WHERE tenant_id = $1 AND state = 'queued' AND attempts >= 100
            RETURNING relay_id
          ), candidates AS (
-           SELECT relay.relay_id
+           SELECT relay.relay_id, relay.received_at, relay.attempts,
+                  4 * ((octet_length(relay.raw_xml) + 2) / 3) + 512 AS wire_bytes
            FROM tenant_submission_relays AS relay
            JOIN tenant_administrator_tenants AS tenant
              ON tenant.tenant_id = relay.tenant_id
@@ -354,13 +404,23 @@ export class SubmissionRelayStore {
            ORDER BY relay.received_at, relay.relay_id
            FOR UPDATE OF relay SKIP LOCKED
            LIMIT $3
+         ), sized AS (
+           SELECT relay_id, attempts,
+                  first_value(attempts) OVER batch_order AS first_attempts,
+                  row_number() OVER batch_order AS position,
+                  sum(wire_bytes) OVER batch_order AS bytes
+           FROM candidates
+           WINDOW batch_order AS (ORDER BY received_at, relay_id)
          )
          UPDATE tenant_submission_relays AS relay
          SET state = 'dispatching', attempts = relay.attempts + 1,
              failure_code = NULL, next_attempt_at = NULL,
              updated_at = clock_timestamp()
-         FROM candidates
-         WHERE relay.relay_id = candidates.relay_id
+         FROM sized
+         WHERE relay.relay_id = sized.relay_id
+           AND sized.bytes <= 1499900
+           AND sized.attempts = sized.first_attempts
+           AND (sized.first_attempts < 2 OR sized.position = 1)
          RETURNING relay.relay_id, relay.tenant_id,
                    relay.salesforce_org_id, relay.form_version_id,
                    relay.instance_id, relay.channel, relay.raw_xml,

@@ -1,7 +1,7 @@
 /**
  * Responsibility: expose one bounded integration-only REST receipt for raw
  * submission batches and return fixed per-relay outcomes without record IDs,
- * exception messages, credentials or mapping authority.
+ * exception messages or credentials.
  */
 @RestResource(urlMapping='/v1/submissions/ingest')
 global with sharing class SubmissionIngestResource {
@@ -49,16 +49,17 @@ global with sharing class SubmissionIngestResource {
                 body,
                 Envelope.class
             );
-            if (input.schemaVersion != 1)
+            if (input.schemaVersion != 1 && input.schemaVersion != 2)
                 refuse();
             List<SubmissionIngestService.Outcome> outcomes = SubmissionIngestService.ingest(
-                input.submissions
+                input.submissions,
+                input.schemaVersion == 2
             );
             RestContext.response.statusCode = 200;
             RestContext.response.responseBody = Blob.valueOf(
                 JSON.serialize(
                     new Map<String, Object>{
-                        'schemaVersion' => 1,
+                        'schemaVersion' => input.schemaVersion,
                         'outcomes' => outcomes
                     }
                 )
