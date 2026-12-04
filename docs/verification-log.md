@@ -4033,3 +4033,117 @@ Ledger: zero findings. Three notes are raised and all three are informational ra
 **Note W, informational.** The bulk test writes 6,200 of the 10,000 permitted DML rows and Salesforce flags it as close to the limit. That is the bound that will bite first if the test is extended.
 
 The open ledger is notes U, V and W from this unit, notes 136, 137 and 140 from earlier units, and note C from PR #150, all informational.
+
+## 2026-12-04: PR #162 closes note U by typing Apex results apart from evidence failures (ADR 0077) and moves the harness pin to `745fbdf`; one HOLD with one finding, then closed and mutation-tested, notes X, Y and Z, PASS at `c5c930e`
+
+This is the dedicated trust-boundary unit note U asked for. It removes the positional `testing` Boolean that labelled every post-command exception a test failure, replaces it with typed results at two boundaries, and moves the immutable harness pin twice in the course of the review. The first review ended in **HOLD with one finding**. The second, after a two-line fix and a replacement pin, ended in **PASS**. No organisation was spent on the held head, because the finding was raised before the protected run was approved.
+
+### What the unit does
+
+`ApexVerificationError` carries one closed kind: `test-failure`, `coverage-below-threshold`, `evidence-incomplete` or `configuration-invalid`. `SalesforceCommandError.apexTestsFailed` is true only for the exact `apex-tests` stage, a top-level status of 100, and a summary whose outcome is `Failed` or whose integer failing count is positive. The wrapper then maps a reported suite failure and sub-85 coverage to terminal `failed-tests`, incomplete post-pass evidence to `failed-infrastructure` with `retryable: true`, and invalid local source inventory to `failed-infrastructure` with `retryable: false`. Cleanup still runs in `finally` and still supersedes everything.
+
+The diagnosis behind it was established on PR #160 and is correct. The harness's outcome marker was positional while its printed message was evidential, so a run whose Apex command exited zero with all 121 tests passing was recorded as a test failure and permanently burned a reviewed head. This unit removes the positional inference rather than widening the retry.
+
+### FINDING 1: a `null` coverage entry escaped the closed classification and burned the head
+
+At the first reviewed head, `apex-coverage.mjs` iterated the coverage array and read `entry.name` directly, while the detail-row loop three lines earlier already guarded the same hazard with `test?.Outcome`. A `null` entry therefore threw a native `TypeError`, matched no branch in the wrapper's catch, and kept the initialised `failed-infrastructure` with `retryable` still `false`.
+
+Measured end to end against the reviewed harness, two members of the same family received opposite treatment:
+
+| Coverage array contains           | Outcome                 | `retryable` | Head                   |
+| --------------------------------- | ----------------------- | ----------- | ---------------------- |
+| `{ name: 7 }`, a malformed record | `failed-infrastructure` | true        | retry available        |
+| `null`, also a malformed record   | `failed-infrastructure` | **false**   | **permanently burned** |
+
+The logged line for the second was `Verification failed (type); exception details withheld.`, which is the same undiagnosable shape that cost PR #160 a head, reproduced inside the unit written to prevent it.
+
+The finding was against the unit's own written contract rather than an imported standard. ADR 0077 states that "missing, contradictory, **malformed** or incomplete coverage evidence" maps to retryable infrastructure, and the ADR 0006 amendment and `docs/ci.md` both repeat "malformed" in the same category. A `null` record is malformed, and the code honoured that contract for every other malformed shape that could be constructed.
+
+It was reachable rather than theoretical. The report reaches the function from `JSON.parse`, which produces `null` array entries; `undefined` cannot come from JSON, so `null` was the single realistic escape. The shape appeared in no test, so it was an oversight rather than a decision. Whether Salesforce has ever emitted it could not be shown and was not claimed.
+
+Severity was contained and recorded as such: it failed in the safe direction for the gate, real failures stayed terminal, nothing was disclosed, and the owned organisation was still deleted on that path. The cost was one reviewed head and an undiagnosable message.
+
+**The reason for holding rather than noting** was the asymmetry of the remedy. The fix was one line inside the pinned harness. Taken then, it cost a fix commit and a replacement pin inside the same review with no organisation spent, because the protected run had not been approved. Taken later, it would have cost an entire further pin-move unit and another protected approval.
+
+### The fix, and the evidence that it closes the family rather than the instance
+
+The correction is two lines and nothing else:
+
+```js
+   for (const entry of coverage) {
+     if (
++      !entry ||
++      typeof entry !== 'object' ||
+       typeof entry.name !== 'string' ||
+```
+
+The verifier's classification suite grew from 41 probes to 50 for the re-review, the nine additions being neighbours the original guard also missed: a string, a boolean, an array, an object with a null prototype, a `null`-only array, and a `null` positioned after the expected rows. **All fifty pass.** End to end through the wrapper, all eight malformed-entry shapes now produce `failed-infrastructure` with `retryable: true`, the organisation deleted, and no `TypeError`, `Cannot read` or `(type)` text anywhere in the output.
+
+Removing the two guard lines by exact match fails the unit's new regression test with precisely the original error, `TypeError: Cannot read properties of null (reading 'name')`, so the test enforces the behaviour rather than merely describing it.
+
+The documentation needed no amendment, which is the right outcome: ADR 0077 always claimed malformed evidence was retryable, and the code was corrected to match the claim rather than the claim softened to match the code.
+
+### What was verified beyond the finding
+
+Three mutations written by the verifier, independent of the three in the request, were all caught by the shipped suite at both heads: restricting the terminal list so a real test failure stops mapping to `failed-tests`; flipping the evidence gap to non-retryable; and dropping the status-100 requirement from the failure flag. Every mutated file was restored afterwards and the `scripts` tree re-confirmed byte-identical to the reviewed head.
+
+Genuine failures stay terminal for every shape that could be constructed: summary outcome `Failed`, a positive failing count, a non-zero skip count, zero tests run, a detail row reporting `Fail` while the summary claims a clean pass, a `null` detail row, and a row with no `Outcome` at all. Evidence gaps are retryable across fourteen shapes including the PR #160 case with the coverage key absent entirely. Precisely 85 percent is accepted and one line below it is refused as `coverage-below-threshold`.
+
+Only positive, bounded structural evidence can label a CLI failure a test failure, which was the first thing the request asked to be examined hardest. Twelve near misses were probed and every one correctly declines to flag: status 1 with a failed summary, the right envelope at the wrong stage, `failing` as the string `"1"`, a negative `failing`, a fractional `failing`, a null summary, no summary, lowercase `failed`, and a status of `"100"` as a string. The flag is assigned with `=== true` and passed only at the single throw site where a parsed envelope exists, so a spawn failure, a JSON parse failure and a timeout cannot reach it.
+
+The retry remains bounded. `apex-pr-policy.mjs` is byte-identical to accepted main at `c76219a1…`, still denying at `usedToday >= 2`, so an evidence gap receives the initial attempt plus exactly one same-head retry per UTC day, and `failed-tests` is still denied outright. Cleanup failure supersedes a retryable gap and returns `failed-cleanup`, non-retryable. An Apex-stage `NETWORK` failure remains non-retryable, so the transient allowlist was not widened and note C is correctly still open. Non-disclosure holds: `ApexVerificationError` is absent from the disclosing list, so all four kinds take the withheld path, which matters because the missing-class message contains a class name.
+
+### Both pin bootstraps were exact
+
+The pin moved twice, once per head, and each move was checked against all four conditions rather than read from the declaration.
+
+| Condition                                    | First head `4dafdd4`              | Final head `c5c930e`               |
+| -------------------------------------------- | --------------------------------- | ---------------------------------- |
+| The pin is a commit of this pull request     | `9cf929d0…`, parent accepted main | `745fbdf7…`, the head's own parent |
+| The pinned commit holds every harness change | 11 files                          | the fix and all earlier work       |
+| The final commit changes only the workflow   | exactly two `ref:` lines          | exactly two `ref:` lines           |
+| `<pin>:scripts` equals `<head>:scripts`      | `03ae5b5c…`                       | `78bc799e…`                        |
+
+At the merged head the pin `745fbdf73a62094f03fcca381533eaeb2c7098e1` appears exactly twice, `persist-credentials: false` and `sparse-checkout: scripts` are intact on all four checkouts, and **all seven retired pins appear zero times inside `.github` and zero times in the run log**. The tripwire gained both the previous live pin and the superseded first-sitting pin, so its forbidden list is now `c9e6db1b…`, `31f63bc7…` and `9cf929d0…`. A convergence worth recording: the pinned `scripts` tree and accepted main's `scripts` tree are now the same object at `78bc799e`, so the credentialed harness and the accepted harness do not diverge.
+
+### The exact-head run
+
+Run 47316229660 concluded successfully on its first attempt at the final head, reporting **121 passed, 2,719 of 2,914 executable lines at 93.31 percent, with no C10 acceptance test claimed**. Every value published before dispatch matched: decision `full-apex`, an empty Salesforce tree hash, a base equal to accepted main, a policy head equal to the reviewed head, `APEX_RESULT: success`, and the three figures to two decimal places. Because the `salesforce` tree is byte-identical to accepted main, those figures were a prediction from tree identity made with no organisation spent, and the match is positive evidence that the hosted organisation tested the reviewed tree.
+
+**The pin was proven live, which is the evidence a pin move owes.** Both the policy job and the credentialed job logged `HEAD is now at 745fbdf` for the trusted checkout and `HEAD is now at c5c930e` for the reviewed metadata, so the harness that ran credentialed is the harness that was reviewed, and the pull request's own `scripts` was never materialised on the runner.
+
+The retry budget printed `{"allowed":true,"kind":"initial"}` at classification and again immediately before authentication, so the head consumed nothing beforehand and the cancelled run at the superseded head left no mark on it.
+
+Containment was audited by ownership tag rather than by timestamp. The tag resolves to exactly one signup record: status **Deleted**, namespace `ksny`, created `11:12:39Z` and last modified `11:14:04Z` for a lifetime of **85 seconds**, created by the dedicated `Kusanya CI` principal rather than an administrator, with **zero** active organisations across all three hubs. Six distinct forty-character values appeared in the log and all six were accounted for: the reviewed head, the harness pin, accepted main echoed as the base, the two pinned action commits which both match `.github` at this head, and GitHub's runner image provisioner commit, appearing once in each of the three jobs and not a repository object. Credential hygiene returned no match for an authorisation URL, a token, an organisation identifier, a scratch username or a key block, with twenty one values masked.
+
+A healthy run proves the new pin does not disturb success and proves the pinned harness is the reviewed harness. It does **not** live-fire the new post-pass evidence branch, exactly as ADR 0077 states, and no such claim is made here. That branch rests on fixture and mutation evidence reproduced independently by the verifier.
+
+### NOTE Z: a superseded protected run stayed approvable for two weeks
+
+The most consequential discovery of the second sitting was not in the diff. The protected run at the held head was still `waiting` fourteen days later, because the supersede workflow that should have cancelled it ended in **`startup_failure`** with zero jobs ever started.
+
+It is not caused by this unit. `.github/workflows/salesforce-supersede.yml` is byte-identical on accepted main and at the reviewed head at `47a71b6a…`, and this pull request does not touch it. No job started, so nothing ran with credentials. In thirty nine firings that workflow has thirty seven successes, one failure and this one startup failure, so **this is the first startup failure in its history** and the ADR 0030 cancellation guarantee did not hold on this occasion.
+
+The consequence was immediate rather than theoretical: two runs were simultaneously approvable, and the stale one would have deployed and tested the head carrying the finding, spending an organisation to prove nothing. The supersede workflow publishes no required check, which is exactly why the condition went unnoticed for a fortnight. The stale run was cancelled before approval and the hazard is cleared, but the underlying gap is not. Hardening it, whether by a required check or by an alert when the workflow does not start, belongs in its own reviewed unit because it is a trust-boundary change.
+
+A procedural lesson is recorded with it. When a verdict is held across weeks, the queue has to be re-checked and not only the head. A superseded protected run is not reliably cancelled, and an approvable stale run is an organisation-spending hazard that no required check will surface.
+
+### The verdict and the baseline
+
+`PASS: PR #162 merged as 92f08a1`, with squash tree `4984eba` identical to the verified head tree and the single parent `beb6e919`, so exactly the reviewed content landed. All five checks were green at the exact head, including the three required contexts, the merge state was clean rather than merely mergeable, the head did not move across either sitting, the run or the merge, and accepted main had not moved since the run produced its result.
+
+The trust boundary matched the declaration in every particular across both sittings. The complete diff is twelve files with one addition, ADR 0077, and nothing deleted or renamed. No manifest or lockfile changed, no dependency was added, the namespace is still `ksny`, and the Salesforce, service, mobile and seed trees are untouched. One point of precision worth recording: because `service` is byte-identical to accepted main, the five hundred service tests cited in the request are a regression check and establish nothing about this unit.
+
+Accepted main is now `92f08a1`, with the automation tree at `22aad206`, the scripts tree at `78bc799e` and the docs tree at `3cd04649`, while the Salesforce tree stays at `0cb10b61`, its source tree at `a87e8dd6`, the configuration tree at `7734bff`, the service tree at `c2be14d`, the mobile tree at `e60941c` and the seed tree at `9018dc2`. The harness pin is now `745fbdf73a62094f03fcca381533eaeb2c7098e1` and the retired list grows to seven with `31f63bc7…` and `9cf929d0…`.
+
+No organisation was spent on the held head. One organisation was spent in total, created, used and deleted, with none left active.
+
+Ledger: one finding raised and closed, mutation-tested in both directions. Note U is **closed**. Three notes are raised, all informational.
+
+**Note X.** The result marker carries `outcome` and `retryable` but not the new `kind`. The four kinds are a closed, harness-defined set carrying no provider text, organisation identifier or class name, so emitting the kind would make a post-pass evidence gap diagnosable from the marker alone without weakening non-disclosure, which should stay as it is.
+
+**Note Y.** A production class genuinely absent from the coverage payload is classified `evidence-incomplete` and so consumes the one same-head retry before failing terminally. That is the correct default, because it is indistinguishable from the PR #160 shape at the point of refusal, but a newly shipped class with no covering test costs an extra approval and organisation before it fails.
+
+**Note Z.** The supersede workflow's first startup failure, described above, leaving a superseded protected run approvable with no required check to surface it.
+
+The open ledger is notes X, Y and Z from this unit, notes V and W from PR #160, notes 136, 137 and 140 from earlier units, and note C from PR #150, all informational. **The note lettering is now exhausted at Z**, and the next unit needs a new scheme; a line in the following decision record would settle it.
