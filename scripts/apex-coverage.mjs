@@ -77,6 +77,8 @@ export function checkApexCoverage(report, expectedClasses) {
   let total = 0;
   for (const entry of coverage) {
     if (
+      !entry ||
+      typeof entry !== 'object' ||
       typeof entry.name !== 'string' ||
       !entry.name ||
       names.has(entry.name) ||

@@ -136,3 +136,14 @@ test('rejects malformed counts, duplicate records and false numeric strings', ()
     /duplicate/,
   );
 });
+test('rejects null and non-object coverage entries as incomplete evidence', () => {
+  for (const entry of [null, 7]) {
+    const report = fixture();
+    report.result.coverage.coverage = [entry];
+    assertKind(
+      () => checkApexCoverage(report, ['Example']),
+      'evidence-incomplete',
+      /Malformed or duplicate Apex coverage record/,
+    );
+  }
+});
