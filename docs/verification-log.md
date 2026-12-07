@@ -4147,3 +4147,111 @@ Ledger: one finding raised and closed, mutation-tested in both directions. Note 
 **Note Z.** The supersede workflow's first startup failure, described above, leaving a superseded protected run approvable with no required check to surface it.
 
 The open ledger is notes X, Y and Z from this unit, notes V and W from PR #160, notes 136, 137 and 140 from earlier units, and note C from PR #150, all informational. **The note lettering is now exhausted at Z**, and the next unit needs a new scheme; a line in the following decision record would settle it.
+
+## 2026-12-07: PR #164 maps retained submissions into customer records and mounts the dispatch scheduler (ADR 0078); 0 findings, the first unit that writes outside the package namespace, notes PR-164-N1 and PR-164-N2, note Z escalated to three consecutive failures, PASS at `b17530a`
+
+This is the unit that turns a retained submission into customer data. Everything before it kept submissions inside the package: a tenant-scoped relay store, a credential-bound dispatcher, a bounded Salesforce receipt, and an Answer graph normalised from raw bytes. ADR 0078 adds the mapper that writes those Answers into the customer's own objects, and it mounts the scheduler that drives the deliveries. **It is therefore the first unit in the project whose code writes to records outside the `ksny` namespace**, and the write-authority boundary received the heaviest scrutiny in this review.
+
+Head `b17530aa95a596420c9345aa3673dcd2e2321cf7`, three commits on accepted main `7ab32ca60f9116bcbf68081475343b0532d5719f`, zero behind, the only open pull request, and no unmerged verification log pull request. The third commit is genuinely empty. It and its parent both carry tree `4dd0b50d3981ca72277883c2b5d8be7da08f15b2`, and `git diff-tree` between them prints nothing, so the head moved for review-state reasons without changing any content. That is the same shape as the empty superseding commit recorded for PR #160, and it is verifiable rather than merely asserted.
+
+### Combining the mapper and the scheduler is what the earlier review asked for
+
+The bundle looks broad, so the reason is worth stating. The PR #158 entry in this log recorded that a mounted scheduler without a mapping engine would re-deliver every accepted submission until it reached the attempt ceiling and became terminally dead, and it concluded that the scheduler and the mapping engine land together. This unit does exactly that. The shape of the bundle is the shape the earlier verification requested, not scope creep.
+
+The acknowledgement semantics are what make the pairing hold. In the transport only `mapped` becomes `committed`, `dead` becomes `dead`, and **everything else, including `received`, becomes `retry` and leaves the relay queued**. The dispatcher itself is byte-identical to accepted main at `7ffe9d81`, so none of the retry or credential logic moved in this unit. The happy path is two deliveries. The first returns `received` after the receipt commits, the second returns `mapped` after the replay, and the relay reaches `committed` in two attempts rather than drifting toward the hundred-attempt ceiling.
+
+The outcome vocabulary also tightened. What was a status list plus a loose code pattern is now a closed status-to-code pairing, so a contradictory response such as a `mapped` status carrying a `RECEIVED` code fails closed on set membership instead of being read as a success.
+
+### The control reproduces exactly, in a third independent organisation
+
+The declared figures were reproduced in a fresh namespaced scratch organisation of the verifier's own, deployed from the reviewed tree: **123 passed, 3,178 of 3,524 executable lines, 90.18 percent**, computed by the repository's own `checkApexCoverage` over its own **34** production classes, up from 33. That matched the builder's declaration to the line and to two decimal places, and the hosted run then produced the same three figures a third time.
+
+This matters more than in recent units. Where the `salesforce` tree is byte-identical to accepted main the figures can be predicted from tree identity with no organisation spent, which is cheaper but weaker. Here the Salesforce tree moved, so prediction was not available and the agreement is reproduction. **Three independent organisations produced identical figures from the same tree**, which is the strongest evidence available when the tree changes.
+
+### The headline safety claim, proven by mutation rather than by reading
+
+The claim that matters most in this unit is that a child write refusal rolls the parent back, leaving no orphan record in the customer's data. Reading the code is not proof that the shipped test would catch a regression, so the guard was removed and the mutant deployed:
+
+```
+SubmissionIngestResourceTest.childWriteRefusalRollsBackParentAndKeepsRawEvidence
+  Fail  System.AssertException: Assertion Failed: Expected: 0, Actual: 1
+```
+
+Without `Database.rollback(beforeMapping)` exactly one orphan parent survives, and the shipped test fails on it. Restoring the line returned the class to five of five passing, and the `salesforce` tree was re-confirmed byte-identical to `cadac8eb…` afterwards so the mutation left nothing behind.
+
+The transaction boundary around that line is sound. A savepoint is taken before any mapping DML. Every write is `AccessLevel.USER_MODE` with all-or-none true. Parents are inserted before children by level, with the parent identifier written into the child's lookup. The savepoint is released in a `finally`. A pre-flight limit guard returns `MAPPING_RETRY` before starting rather than failing halfway through a graph. Data-shaped refusals, which are required field, custom validation, restricted picklist, string too long and field integrity, classify as `MAPPING_DML` and so become terminally `dead`; everything else becomes `MAPPING_RETRY`. The receipt and the Answers survive a mapping refusal because they were committed in the previous delivery's transaction, which is the reason the receipt comes first.
+
+### Containment of the new write authority
+
+No permission set, profile or object metadata changed anywhere in the diff. The package grants nothing new. The mapper resolves every target through describes and refuses unless the object is createable **and** queryable **and** not an internal type **and** does not start with the package namespace prefix. Every mapped field is checked `isCreateable()` before use.
+
+That last clause of the refusal is the one a reviewer would have asked for. **A published mapping cannot be pointed at Kusanya's own namespaced records**, so no mapping can be used to rewrite a Submission, a Form Version or a Mapping. The containment is structural rather than conventional.
+
+Because `isCreateable()` reflects the running user, an integration principal without create permission on the target object is refused at plan time with `MAPPING_DEFINITION`, which sits in the `dead` set. A missing grant therefore fails fast and terminally instead of retrying a hundred times, and the administrator must grant target-object permissions deliberately.
+
+### The scheduler is genuinely off by default
+
+`SUBMISSION_DISPATCH_ENABLED` defaults to `'false'` and must be exactly `'true'` or `'false'`. Anything else raises `ConfigurationError`, so a typo such as `TRUE` or `1` is refused at startup rather than read silently as disabled. That is the correct fail-closed direction, because a flag that defaults to off but tolerates nonsense gives a false sense of having been switched on. `submissionDispatch` is left undefined unless the flag is exactly `'true'`, and `main.ts` constructs nothing when it is undefined. Shutdown awaits both schedulers.
+
+Batch claiming reserves wire bytes before it increments attempts, using a window sum against a 1,499,900 byte ceiling, so a relay that would not fit the envelope is never claimed and spends no attempt on a delivery that cannot succeed. Retried batches are isolated: all claimed rows must share the first row's attempt count, and once that count reaches two only the single leading row is claimed, so one poisonous submission cannot drag healthy ones into its failures.
+
+### Trust boundary
+
+| Path             | Accepted main `7ab32ca` | Head `b17530a` |
+| ---------------- | ----------------------- | -------------- |
+| `.github`        | `22aad206…`             | **unchanged**  |
+| `salesforce`     | `0cb10b61…`             | `cadac8eb…`    |
+| `scripts`        | `78bc799e…`             | `4a7d6fe2…`    |
+| `service`        | `c2be14d8…`             | `021274f9…`    |
+| `docs`           | `b78a3376…`             | `bcce48af…`    |
+| `mobile`, `seed` |                         | **unchanged**  |
+
+Twenty files. The harness pin `745fbdf73a62094f03fcca381533eaeb2c7098e1` appears exactly twice and `.github` did not move, so the pin was not touched by a unit that had no reason to touch it. No manifest or lockfile changed, no dependency was added, the namespace is unchanged, and no permission set, profile or object metadata was modified. Under `scripts` only `submission-ingest-api.test.mjs` changes, which is a source-text tripwire rather than a pinned harness file, and it correctly forces the full-Apex path.
+
+Local checks at the reviewed head: root **306 of 306**, service unit **502 of 502**, Prettier clean, scaffold clean.
+
+### The exact-head run
+
+Run 47331267506 concluded successfully on its first attempt at the reviewed head, reporting **123 passed, 3,178 of 3,524 executable lines at 90.18 percent, with no C10 acceptance test claimed**. All six published predictions matched: decision `full-apex`, an empty Salesforce tree hash, a base equal to accepted main, a policy head equal to the reviewed head, `APEX_RESULT: success`, and the three figures. Both `salesforce` and `scripts` had moved against accepted main, so neither exemption path was reachable and the decision had to fall through to the full-Apex branch, which it did.
+
+The pin fired live again. Both jobs logged `HEAD is now at 745fbdf` for the trusted checkout and `HEAD is now at b17530a` for the reviewed metadata, so the credentialed harness was the reviewed harness and the pull request's own `scripts` was never materialised on the runner. All seven retired pins appear zero times in the log.
+
+One timing detail is worth recording because it is new. The classify job ran on 4 December and the Apex job ran on 7 December, three days later, because the approval sat while the stale run was dealt with. The retry budget printed `{"allowed":true,"kind":"initial"}` at classification and again immediately before authentication, and the gate re-read the live head and the accepted base at the later checkpoint. Both were unchanged, so the three-day gap introduced no staleness. **A long gap between the two jobs of a protected run is safe only because the gate re-reads, and that re-read is worth confirming rather than assuming.**
+
+Containment was audited by ownership tag. The tag `kusanya-ci-v1__47331267506-1__b17530aa95a5__e19a5cf268f5` resolves to exactly one signup record: status **Deleted**, namespace `ksny`, created `17:54:27Z` and last modified `17:56:13Z` for a lifetime of **106 seconds**, created by the dedicated `Kusanya CI` principal rather than an administrator, with **zero** active organisations across all three hubs. Six distinct forty-character values appeared in the log and all six were accounted for: the reviewed head, the harness pin, accepted main echoed as the base, the two pinned action commits, and GitHub's runner image provisioner commit appearing once per job. Credential hygiene returned no match for an authorisation URL, a token, an organisation identifier, a scratch username or a key block, with twenty one values masked.
+
+### NOTE Z escalated: three consecutive supersede failures, and a stale head that does not compile
+
+Note Z was raised in the PR #162 entry as the first startup failure in that workflow's history. It is no longer an anomaly. **The supersede workflow has now ended in `startup_failure` on three consecutive firings**, at `c5c930e`, `17ba8c8` and `b17530a`. It should be treated as reliably broken rather than as a one-off, and the thirty-seven-success history should not be read as reassurance.
+
+The consequence in this unit was worse than in the last. Run 47329183260 was left `waiting` at `3d8c1a9`, which is this pull request's **first** commit, the one carrying the two Apex compile errors that the second commit fixed. Approving it would have deployed source that does not compile and spent an organisation to fail. It was identified before approval, cancelled by hand, and confirmed cancelled afterwards, so no organisation was spent on it. This is the second consecutive unit in which a superseded protected run had to be cancelled manually.
+
+The other superseded run, 47331248789 at `17ba8c8`, concluded `failure` on its own, which is correct and benign. The head moved seven seconds after it started, its classify step refused, and its Apex job was skipped, so it consumed no organisation. Being at a foreign head it could not constrain the reviewed head, and the successful classify job at `b17530a` confirms that.
+
+The workflow still publishes no required check, which is why nothing goes red when it does not start. It is not caused by any of these units. Hardening it, whether by a required check or by an alert when the workflow fails to start, remains its own reviewed unit, and it is now more urgent than when it was first raised.
+
+### A disclosure about the verifier's own method
+
+While creating the verification organisation for this unit, the verifier used `--json` on `sf org create scratch`, which printed the scratch organisation's access and refresh tokens into terminal output. The repository rule in `docs/ci.md` and `salesforce/README.md` is that authorisation material never appears in source, issues, chat or terminal output, and that rule was broken. The organisation has since been deleted, so the tokens are dead, and they reached neither the repository, nor any pull request, nor any external service. It is recorded here because the rule exists regardless of whether a particular exposure turned out to be harmless, and because the verifier's own method is in scope for this log. The creation output is now filtered.
+
+### The verdict and the baseline
+
+`PASS: PR #164 merged as c55a626`, with squash tree `4dd0b50d3981ca72277883c2b5d8be7da08f15b2` identical to the verified head tree and the single parent `7ab32ca60f9116bcbf68081475343b0532d5719f`, so exactly the reviewed content landed. All five checks were green at the exact head, including the three required contexts, the merge state was clean rather than merely mergeable, the head did not move across review, run or merge, and accepted main had not moved since the run produced its result.
+
+Accepted main is now `c55a626`, with the automation tree unchanged at `22aad206`, the scripts tree at `4a7d6fe2`, the Salesforce tree at `cadac8eb`, the service tree at `021274f9`, the docs tree at `bcce48af`, the mobile tree at `e60941c3` and the seed tree at `9018dc2c`. The harness pin stays at `745fbdf73a62094f03fcca381533eaeb2c7098e1`, appearing exactly twice, with the retired list at seven and every retired pin absent from `.github`.
+
+**The Apex control for subsequent units is 123 tests, 3,178 of 3,524 executable lines, 90.18 percent, over 34 production classes.**
+
+One organisation was spent in total, created, used and deleted, with none left active. The verifier spent one of its own in addition, likewise deleted.
+
+Scope is unchanged and nothing beyond it is claimed. Reference and external identifier resolution, Task and Collector authority, media, OpenRosa and operator remapping remain later work, and the unit says so. **No C10 acceptance test is claimed by this unit and none is established by this verification**, including C10.15, whose budget still needs measured end-to-end evidence on the brief's two hundred submission workload. There is no Phase 2 gate claim and no production readiness claim, and the Phase 1 verdict is unaffected.
+
+### Notes, under a new identifier scheme
+
+The note lettering was exhausted at Z in the previous unit. ADR 0078 settles the replacement: new notes take pull-request-scoped identifiers of the form `PR-<number>-N<n>`, while existing identifiers keep their original names. Note Z stays in the harness ledger under its old name.
+
+**Note PR-164-N1, informational.** The `scripts` tripwire asserts behaviour by matching source text, for example a pattern requiring `Database.insert(records, true, AccessLevel.USER_MODE)` to appear literally. Patterns like that are useful as tripwires but they are not enforcement. A semantically equivalent reformatting would break them, and a semantically different change that preserved the text would pass them. The real enforcement is the Apex suite, which was confirmed to bite by mutation. The value of recording this is in how a failure should be answered: read the code, do not adjust the regular expression.
+
+**Note PR-164-N2, informational.** A missing target-object grant surfaces as `MAPPING_DEFINITION`. The classification is right, and failing fast is right, but the word points an operator at the mapping definition when the real cause may be a permission grant. Non-disclosure of the underlying refusal is deliberate and should stay, so this is worth a line in the operator documentation rather than a code change.
+
+The open ledger is notes PR-164-N1 and PR-164-N2 from this unit, note Z from PR #162 which needs its own reviewed unit, notes X and Y from PR #162, notes V and W from PR #160, notes 136, 137 and 140 from earlier units, and note C from PR #150. All are informational except note Z, which is an operational hazard with a known cause and no owner yet.
