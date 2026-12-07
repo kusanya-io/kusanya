@@ -7,9 +7,9 @@ Salesforce raw-receipt transport. PostgreSQL verifies each raw-byte digest,
 distinguishes connection admission from identity conflict, retains terminal failure
 evidence and recovers leases against the database clock. Salesforce stores an
 idempotent `Submission__c` plus byte-attested private raw-XML File, but receipt stays
-retryable until mapping completes. Collector authentication and mounted OpenRosa
-routes, Salesforce mapping execution, media, acknowledgement, scheduler composition
-and relay retention remain later Phase 2 work.
+retryable until mapping completes. ADR 0078 adds main and repeat mapping on replay
+and the opt-in scheduler that consumes the mapped result. Collector authentication,
+OpenRosa, media, and relay retention remain later Phase 2 work.
 No collector Salesforce account is created or required. See the architecture and
 ADRs in `../docs/`.
 
@@ -18,7 +18,10 @@ not authority: the complete org/origin/namespace tuple is revalidated while the
 encrypted credential row is locked. Expired dispatch leases are requeued before new
 claims, every settlement is fenced by its attempt number, and a local deadline does
 not depend on the future delivery transport honouring abort. The Apex ingestion
-transport and runtime scheduler are not implemented by this boundary.
+transport uses envelope version 2. Deploy that Salesforce resource before setting
+`SUBMISSION_DISPATCH_ENABLED=true`; the default is `false`. With dispatch enabled,
+the service scans up to four due tenants per tick and sends one batch per tenant.
+Only Salesforce's `mapped` result marks a relay committed.
 
 ADR 0038 adds a service-internal tenant connection vault and the first product
 table. It stores one normalized Salesforce org binding per tenant and only an

@@ -17,6 +17,9 @@ import { AdministratorInvitationStore } from './tenant/administrator-invitation.
 import { TenantConnectionStore } from './tenant/connection-store.js';
 import { TenantOAuthTransactionStore } from './tenant/oauth-authorization.js';
 import { createAdministratorOidcIdentity } from './tenant/oidc-login.js';
+import { createSalesforceSubmissionDelivery } from './submission/salesforce-submission-transport.js';
+import { SubmissionRelayStore } from './submission/submission-relay-store.js';
+import { startSubmissionScheduler } from './submission/submission-scheduler.js';
 
 async function main(): Promise<void> {
   const config = readConfig();
@@ -68,6 +71,15 @@ async function main(): Promise<void> {
     validateXForm,
     externalOrigin: runtime.externalOrigin,
   });
+  const submissionScheduler = runtime.submissionDispatch
+    ? startSubmissionScheduler(
+        new SubmissionRelayStore(executor),
+        connectionStore,
+        runtime.submissionDispatch,
+        createSalesforceSubmissionDelivery(),
+        () => process.stderr.write('Submission dispatch failed\n'),
+      )
+    : undefined;
   let closing = false;
   const shutdown = async (): Promise<void> => {
     if (closing) return;
@@ -75,7 +87,10 @@ async function main(): Promise<void> {
     const deadline = setTimeout(() => process.exit(1), 10000);
     deadline.unref();
     try {
-      await maintenanceScheduler.stop();
+      await Promise.all([
+        maintenanceScheduler.stop(),
+        submissionScheduler?.stop(),
+      ]);
       await app.close();
     } catch {
       process.stderr.write('Service shutdown failed\n');
@@ -89,6 +104,7 @@ async function main(): Promise<void> {
   try {
     await app.listen({ host: config.host, port: config.port });
     void maintenanceScheduler.runNow();
+    void submissionScheduler?.runNow();
   } catch {
     await shutdown();
     throw new Error('Service startup failed');

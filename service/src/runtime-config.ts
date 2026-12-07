@@ -13,6 +13,7 @@ import {
   type TenantCredentialVault,
 } from './tenant/credential-vault.js';
 import type { AdministratorOidcConfiguration } from './tenant/oidc-login.js';
+import type { SubmissionDispatcherConfiguration } from './submission/submission-dispatcher.js';
 
 export interface PublicationSurfaceRuntimeConfig {
   readonly externalOrigin: string;
@@ -23,6 +24,7 @@ export interface PublicationSurfaceRuntimeConfig {
   readonly publisher: TenantSalesforcePublisherConfiguration;
   readonly maintenance: PublicationMaintenanceConfiguration;
   readonly validator: OdkValidateConfiguration;
+  readonly submissionDispatch: SubmissionDispatcherConfiguration | undefined;
   readonly credentialVault: TenantCredentialVault;
 }
 
@@ -136,6 +138,11 @@ export function readPublicationSurfaceRuntimeConfig(
   );
   if (maintenanceRunTimeoutMs < overallTimeoutMs)
     throw new ConfigurationError('PUBLICATION_MAINTENANCE_RUN_TIMEOUT_MS');
+  const dispatchEnabled = env.SUBMISSION_DISPATCH_ENABLED ?? 'false';
+  if (dispatchEnabled !== 'true' && dispatchEnabled !== 'false')
+    throw new ConfigurationError('SUBMISSION_DISPATCH_ENABLED');
+  if (dispatchEnabled === 'true' && oauthClientSecret.length > 2048)
+    throw new ConfigurationError('SALESFORCE_OAUTH_CLIENT_SECRET');
   return Object.freeze({
     externalOrigin,
     oidc: Object.freeze({
@@ -179,6 +186,18 @@ export function readPublicationSurfaceRuntimeConfig(
       javaExecutable: absolutePath(env, 'ODK_VALIDATE_JAVA_EXECUTABLE'),
       jarPath: absolutePath(env, 'ODK_VALIDATE_JAR_PATH'),
     }),
+    submissionDispatch:
+      dispatchEnabled === 'true'
+        ? Object.freeze({
+            clientId: oauthClientId,
+            clientSecret: oauthClientSecret,
+            refreshTimeoutMs: publisher.refreshTimeoutMs,
+            dispatchTimeoutMs: 30_000,
+            leaseTimeoutMs: 90_000,
+            retryDelayMs: 30_000,
+            batchLimit: 200,
+          })
+        : undefined,
     credentialVault,
   });
 }

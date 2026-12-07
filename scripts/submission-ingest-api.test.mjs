@@ -38,11 +38,12 @@ test('submission receipt REST boundary is bounded and non-disclosing', () => {
   );
 });
 
-test('submission receipt is one user-mode transaction with bounded answer parsing and no mapping authority', () => {
+test('submission receipt and mapping writes occupy separate user-mode transactions', () => {
   const service = read('classes/SubmissionIngestService.cls');
   assert.match(service, /MAX_BATCH_SIZE = 200/);
   assert.match(service, /MAX_XML_BYTES = 750000/);
-  assert.equal((service.match(/Database\.setSavepoint\(\)/g) ?? []).length, 1);
+  assert.match(service, /Savepoint receipt = Database\.setSavepoint\(\)/);
+  assert.match(service, /Savepoint mapping = Database\.setSavepoint\(\)/);
   assert.equal(
     (service.match(/Database\.rollback\(receipt\)/g) ?? []).length,
     2,
@@ -60,11 +61,26 @@ test('submission receipt is one user-mode transaction with bounded answer parsin
   );
   assert.doesNotMatch(
     service,
-    /Task__c|Mapped_Record_Id__c|Database\.upsert|Type\.forName|Schema\.getGlobalDescribe/,
+    /Task__c|Database\.upsert|Type\.forName|Schema\.getGlobalDescribe/,
   );
   assert.match(service, /SubmissionAnswerParser\.store\(parseXml\)/);
   assert.match(service, /rejected\.contains\(submissions\[index\]\.Id\)/);
   assert.match(service, /'retry',\s*'PARSE_FAILED'/);
+  assert.match(
+    service,
+    /fresh\.isEmpty\(\)\s*&&\s*existingToParse\.isEmpty\(\)\s*&&\s*!mappingCandidates\.isEmpty\(\)/,
+  );
+  const mapper = read('classes/SubmissionTargetMapper.cls');
+  assert.match(mapper, /WITH USER_MODE\s+FOR UPDATE/);
+  assert.match(
+    mapper,
+    /Database\.insert\(records, true, AccessLevel\.USER_MODE\)/,
+  );
+  assert.match(
+    mapper,
+    /Database\.update\(mapped, true, AccessLevel\.USER_MODE\)/,
+  );
+  assert.match(mapper, /Database\.rollback\(beforeMapping\)/);
 
   const parser = read('classes/SubmissionAnswerParser.cls');
   assert.match(parser, /MAX_ANSWERS = 8000/);
