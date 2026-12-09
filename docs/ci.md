@@ -94,6 +94,10 @@ fails or returns an incomplete shape, without printing the response. It rechecks
 the actual checkout and live head immediately before auth and rejects a head
 changed during testing.
 
+For a missing workflow or a zero-job startup failure, use the
+[independent CI startup watch runbook](../ops/ci-watch/README.md). Reopening the
+same pull request after confirming the missing jobs triggers both workflows.
+
 The workflow pins policy and harness code to an immutable source commit, separate
 from the PR metadata checkout. Inspect the exact pin in the workflow and the source
 at that commit. A proposed replacement pin is not permission to run it: Claude must
